@@ -8,7 +8,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MacLogViewerView: View {
-    @EnvironmentObject var chrome: WindowChromeModel
     @EnvironmentObject var toastManager: ToastManager
 
     @State private var logText: String = ""
@@ -38,14 +37,50 @@ struct MacLogViewerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            filterBar
-            tableCard
+        // Split and filter once per update; the log can run to thousands of lines.
+        let lines = filteredLines
+        VStack(alignment: .leading, spacing: 0) {
+            RPageHeader(title: "日志", meta: "\(lines.count) 条") {
+                filterBar
+                Spacer(minLength: 8)
+                Button(action: refresh) {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.rIcon)
+                .help("刷新")
+                Menu {
+                    Button("拷贝到剪贴板", systemImage: "doc.on.doc") {
+                        PlatformBridge.copyToPasteboard(lines.joined(separator: "\n"))
+                        toastManager.showToast(message: "已拷贝")
+                    }
+                    .disabled(lines.isEmpty)
+                    Divider()
+                    Button("保存为文件…", systemImage: "square.and.arrow.down", action: exportToFile)
+                    Button("使用系统分享…", systemImage: "square.and.arrow.up", action: shareViaSystem)
+                } label: {
+                    Label("导出", systemImage: "square.and.arrow.up")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.rIcon)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(logText.isEmpty)
+                .help("导出日志")
+                Button {
+                    showClearConfirm = true
+                } label: {
+                    Label("清空", systemImage: "trash")
+                }
+                .buttonStyle(.rIcon)
+                .disabled(logText.isEmpty)
+                .help("清空日志")
+                RSearchField(prompt: "搜索日志", text: $filter, width: 200)
+            }
+            tableCard(lines)
+                .padding(16)
         }
         .onAppear {
             refresh()
-            chrome.clear()
         }
         .confirmationDialog(
             "确认清空所有日志？",
@@ -60,185 +95,36 @@ struct MacLogViewerView: View {
         }
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text("日志")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(.primary)
-
-            entryCountBadge
-
-            Spacer(minLength: 16)
-
-            searchField
-                .frame(width: 220)
-
-            refreshButton
-
-            exportButton
-
-            clearButton
-        }
-    }
-
-    private var refreshButton: some View {
-        Button(action: refresh) {
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(.thinMaterial)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .help("刷新")
-    }
-
-    private var entryCountBadge: some View {
-        Text("\(filteredLines.count) 条")
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.thinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                    )
-            )
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
-            TextField("搜索日志…", text: $filter)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-        )
-    }
-
-    private var exportButton: some View {
-        Menu {
-            Button("复制到剪贴板", systemImage: "doc.on.doc") {
-                PlatformBridge.copyToPasteboard(filteredText)
-                toastManager.showToast(message: "已复制")
-            }
-            .disabled(filteredLines.isEmpty)
-            Divider()
-            Button("保存为文件…", systemImage: "square.and.arrow.down", action: exportToFile)
-                .disabled(logText.isEmpty)
-            Button("使用系统分享…", systemImage: "square.and.arrow.up", action: shareViaSystem)
-                .disabled(logText.isEmpty)
-        } label: {
-            Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(.thinMaterial)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                )
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(logText.isEmpty)
-        .help("导出日志")
-    }
-
-    private var clearButton: some View {
-        Button {
-            showClearConfirm = true
-        } label: {
-            Image(systemName: "trash")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.red)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.red.opacity(0.1))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.red.opacity(0.2), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(logText.isEmpty)
-        .help("清空日志")
-    }
-
     // MARK: - Filter bar
 
     private var filterBar: some View {
-        HStack(spacing: 8) {
-            FilterChip(
-                title: "全部",
-                textColor: .white,
-                fillStyle: .accent,
-                isSelected: selectedLevel == nil
-            ) {
-                selectedLevel = nil
-            }
+        HStack(spacing: 2) {
+            RChip(title: "全部", isOn: selectedLevel == nil) { selectedLevel = nil }
             ForEach(LogLevel.allCases, id: \.rawValue) { level in
-                let isOn = selectedLevel == level
-                FilterChip(
-                    title: level.displayTitle,
-                    textColor: isOn ? .white : level.chipTextColor,
-                    fillStyle: isOn ? .tint(level.accentTint) : .glass,
-                    isSelected: isOn
-                ) {
-                    selectedLevel = isOn ? nil : level
+                RChip(title: level.displayTitle, isOn: selectedLevel == level) {
+                    selectedLevel = selectedLevel == level ? nil : level
                 }
             }
-            Spacer()
         }
+        .padding(.leading, 4)
     }
 
     // MARK: - Table
 
-    private var tableCard: some View {
+    private func tableCard(_ lines: [String]) -> some View {
         VStack(spacing: 0) {
             tableHeader
-            if filteredLines.isEmpty {
-                ContentUnavailableView(
-                    logText.isEmpty ? "暂无日志" : "无匹配日志",
-                    systemImage: "doc.text",
-                    description: Text(logText.isEmpty ? "应用运行时会在这里记录日志" : "尝试调整筛选或搜索条件")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if lines.isEmpty {
+                REmptyState(systemImage: "doc.text",
+                            title: logText.isEmpty ? "暂无日志" : "无匹配日志",
+                            message: logText.isEmpty ? "应用运行时会在这里记录日志" : "尝试调整筛选或搜索条件")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(filteredLines.enumerated()), id: \.offset) { index, line in
+                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                             LogTableRow(line: line)
-                            if index < filteredLines.count - 1 {
+                            if index < lines.count - 1 {
                                 Divider().foregroundStyle(Color.primary.opacity(0.06))
                             }
                         }
@@ -248,14 +134,14 @@ struct MacLogViewerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(RColor.panel)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(RColor.line, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private var tableHeader: some View {
@@ -273,7 +159,8 @@ struct MacLogViewerView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
-        .background(Color.primary.opacity(0.06))
+        .background(RColor.sunken)
+        .overlay(alignment: .bottom) { RColor.line2.frame(height: 1) }
     }
 
     // MARK: - Actions
@@ -455,7 +342,7 @@ private struct FilterChip: View {
     private var overlay: some View {
         if case .glass = fillStyle {
             Capsule(style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                .strokeBorder(RColor.line, lineWidth: 1)
         }
     }
 }

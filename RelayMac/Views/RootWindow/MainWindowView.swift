@@ -2,6 +2,10 @@
 //  MainWindowView.swift
 //  RelayMac
 //
+//  The one main window (方向 D): no title bar or toolbar, the sidebar on the
+//  window's ground and the page in a white panel beside it. Pages draw their
+//  own header row; the menu bar carries every command.
+//
 
 import SwiftUI
 
@@ -9,149 +13,94 @@ struct MainWindowView: View {
     @EnvironmentObject var apiManager: ApiManager
     @EnvironmentObject var boxModel: BoxJsViewModel
     @EnvironmentObject var toastManager: ToastManager
+    @Environment(MacNavigator.self) var nav
 
-    @StateObject private var chrome = WindowChromeModel()
-    @State private var selection: SidebarItem? = .home
-    @State private var showOnboarding: Bool = false
+    @Environment(\.openWindow) private var openWindow
+    @State private var showOnboarding = false
+    @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.auto.rawValue
 
     var body: some View {
-        ZStack {
-            WorkbenchWindowBackground()
-
-            HStack(spacing: 0) {
-                SidebarView(
-                    selection: $selection,
-                    isConnected: apiManager.isApiUrlSet()
-                )
-
-                if selection?.usesBareLayout == true {
-                    DetailRouter(selection: selection)
-                        .environmentObject(chrome)
-                        .padding(.horizontal, 30)
-                        .padding(.vertical, 32)
-                } else {
-                    detailCard
-                        .padding(.vertical, 12)
-                        .padding(.leading, 10)
-                        .padding(.trailing, 12)
-                }
-            }
-            .ignoresSafeArea(edges: .top)
+        HStack(spacing: 0) {
+            SidebarView()
+            panel
         }
-        .frame(minWidth: 900, minHeight: 560)
+        .coordinateSpace(.named(SidebarTips.space))
+        .overlay { SidebarTipLayer() }
+        .background(RColor.ground)
+        .ignoresSafeArea()
+        .frame(minWidth: 940, minHeight: 600)
+        .themedAccent()
+        .preferredColorScheme(ThemePreference(rawValue: theme)?.colorScheme)
         .sheet(isPresented: $showOnboarding) {
             MacOnboardingSheet()
+                .themedAccent()
                 .environmentObject(apiManager)
                 .environmentObject(toastManager)
                 .environmentObject(boxModel)
-                .environmentObject(chrome)
         }
-        .onAppear { showOnboarding = !apiManager.isApiUrlSet() }
+        .sheet(isPresented: Bindable(nav).showAddSubscription) {
+            AddSubscriptionSheet()
+                .themedAccent()
+                .environmentObject(boxModel)
+                .environmentObject(toastManager)
+        }
+        .onAppear {
+            showOnboarding = !apiManager.isApiUrlSet()
+            AppServices.shared.openMainWindowAction = { [openWindow] in
+                openWindow(id: AppServices.mainWindowID)
+            }
+        }
         .onChange(of: apiManager.isApiUrlSet()) { _, isSet in
             showOnboarding = !isSet
         }
-        .overlay(alignment: .bottom) {
-            MacToast()
-                .environmentObject(toastManager)
-                .padding(.bottom, 20)
-        }
     }
 
-    private var detailCard: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                )
-
-            DetailRouter(selection: selection)
-                .environmentObject(chrome)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 20)
-                .padding(.top, hasChromeBar ? 48 : 20)
-                .padding(.bottom, 20)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
-        .overlay(alignment: .topLeading) {
-            if let back = chrome.backAction {
-                InlineBackButton(action: back)
-                    .padding(.top, 10)
-                    .padding(.leading, 12)
+    /// The page on a white panel, inset from the window edge.
+    private var panel: some View {
+        DetailRoot(item: nav.sidebar)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RColor.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(RColor.line, lineWidth: 1))
+            .shadow(color: .black.opacity(0.04), radius: 1.5, y: 1)
+            .overlay(alignment: .top) {
+                MacToast()
+                    .environmentObject(toastManager)
+                    .padding(.top, 60)
             }
-        }
-        .overlay(alignment: .topTrailing) {
-            if !chrome.actions.isEmpty {
-                windowActionBar
-                    .padding(.top, 10)
-                    .padding(.trailing, 12)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var hasChromeBar: Bool {
-        !chrome.actions.isEmpty || chrome.backAction != nil
-    }
-
-    private var windowActionBar: some View {
-        HStack(spacing: 10) {
-            ForEach(chrome.actions) { action in
-                chromeActionView(action)
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private func chromeActionView(_ action: WindowChromeAction) -> some View {
-        switch action.kind {
-        case let .button(handler):
-            Button(action: handler) {
-                chromeActionLabel(action)
-            }
-            .buttonStyle(.plain)
-            .disabled(action.isDisabled)
-            .help(action.title)
-        case let .menu(items):
-            Menu {
-                ForEach(items) { item in
-                    Button(role: item.role, action: item.action) {
-                        if let systemImage = item.systemImage {
-                            Label(item.title, systemImage: systemImage)
-                        } else {
-                            Text(item.title)
-                        }
-                    }
-                    .disabled(item.isDisabled)
-                }
-            } label: {
-                chromeActionLabel(action)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .disabled(action.isDisabled)
-            .help(action.title)
-        }
-    }
-
-    private func chromeActionLabel(_ action: WindowChromeAction) -> some View {
-        Image(systemName: action.systemImage)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(action.isPrimary ? Color.white : Color.secondary)
-            .frame(width: 28, height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(action.isPrimary ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.thinMaterial))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(action.isPrimary ? Color.clear : Color.primary.opacity(0.1), lineWidth: 1)
-            )
+            .padding([.top, .trailing, .bottom], 8)
     }
 }
 
-// MacOnboardingSheet and MacToast are implemented in their own files under RelayMac/Views/.
+/// The page for a sidebar item.
+struct DetailRoot: View {
+    let item: SidebarItem
+
+    var body: some View {
+        switch item {
+        case .favorites:
+            AppsPage(scope: .all, initialFilter: .favorites)
+                .id("apps")
+        case .allApps:
+            AppsPage(scope: .all)
+                .id("apps")
+        case .subscription(let url):
+            AppsPage(scope: .subscription(url))
+                .id("apps")
+        case .runs:
+            RunsPage()
+        case .assistant:
+            AssistantPage()
+        case .tasks:
+            TasksPage()
+        case .scripts:
+            MacScriptEditorView()
+        case .data:
+            MacDataViewerView()
+        case .backups:
+            MacBackupView()
+        case .logs:
+            MacLogViewerView()
+        }
+    }
+}

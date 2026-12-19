@@ -7,7 +7,6 @@ import SwiftUI
 
 struct MacDataViewerView: View {
     @EnvironmentObject var boxModel: BoxJsViewModel
-    @EnvironmentObject var chrome: WindowChromeModel
     @EnvironmentObject var toastManager: ToastManager
 
     @State private var queryKey: String = ""
@@ -15,82 +14,21 @@ struct MacDataViewerView: View {
     @State private var selectedKey: String?
     @State private var isValueEditable: Bool = true
     @State private var isSaving: Bool = false
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
+        VStack(spacing: 0) {
+            RPageHeader(title: "数据", meta: "\(totalKeyCount) 项") {
+                Spacer()
+                RSearchField(prompt: "按键名查找，↩ 打开", text: $queryKey, width: 240)
+                    .onSubmit {
+                        let trimmed = queryKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        selectKey(trimmed)
+                    }
+            }
             bodyCard
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear { chrome.clear() }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            Text("数据查看器")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(.primary)
-            countBadge
-            Spacer(minLength: 16)
-            searchField
-                .frame(width: 280)
-        }
-    }
-
-    private var countBadge: some View {
-        Text("\(totalKeyCount) 项")
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.thinMaterial)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-            )
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(.tertiary)
-            TextField("搜索 key…", text: $queryKey)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13, design: .monospaced))
-                .focused($searchFocused)
-                .onSubmit {
-                    let trimmed = queryKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    selectKey(trimmed)
-                }
-            if !queryKey.isEmpty {
-                Button {
-                    queryKey = ""
-                    searchFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-        )
     }
 
     // MARK: - Body Card
@@ -100,23 +38,12 @@ struct MacDataViewerView: View {
             keyList
                 .frame(width: 300)
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.1))
-                .frame(width: 1)
+            RColor.line2.frame(width: 1)
 
             detailPanel
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     // MARK: - Key List
@@ -289,7 +216,7 @@ struct MacDataViewerView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                        .strokeBorder(RColor.line, lineWidth: 1)
                 )
             }
             .buttonStyle(.plain)
@@ -339,6 +266,7 @@ struct MacDataViewerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 TextEditor(text: isValueEditable ? $queryValue : .constant(queryValue))
+                    .focusEffectDisabled()
                     .font(.system(size: 13, design: .monospaced))
                     .scrollContentBackground(.hidden)
                     .padding(12)
@@ -352,7 +280,7 @@ struct MacDataViewerView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                .strokeBorder(RColor.line, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }

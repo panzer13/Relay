@@ -7,7 +7,6 @@ import SwiftUI
 
 struct MacScriptEditorView: View {
     @EnvironmentObject var boxModel: BoxJsViewModel
-    @EnvironmentObject var chrome: WindowChromeModel
     @EnvironmentObject var toastManager: ToastManager
 
     @State private var scriptURL: String = ""
@@ -21,88 +20,56 @@ struct MacScriptEditorView: View {
     private static let consoleLineCap: Int = 200
 
     var body: some View {
-        VStack(spacing: 12) {
-            header
-            editorCard
-            consoleCard
+        VStack(spacing: 0) {
+            RPageHeader(title: "脚本", meta: "在 BoxJS 里运行一段脚本") {
+                Spacer()
+                Menu {
+                    Button {
+                        showLoadURLPopover = true
+                    } label: {
+                        Label("从 URL 加载…", systemImage: "link")
+                    }
+                    Button {
+                        PlatformBridge.copyToPasteboard(scriptBody)
+                        toastManager.showToast(message: "已拷贝脚本")
+                    } label: {
+                        Label("拷贝脚本", systemImage: "doc.on.doc")
+                    }
+                    .disabled(scriptBody.isEmpty)
+                } label: {
+                    Label("更多", systemImage: "ellipsis")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.rIcon)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .popover(isPresented: $showLoadURLPopover, arrowEdge: .bottom) {
+                    loadURLPopover
+                }
+
+                Button {
+                    showClearScriptConfirm = true
+                } label: {
+                    Label("新建", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(.rIcon)
+                .help("清空编辑器，新建脚本")
+
+                Button(action: runScript) {
+                    RunButtonLabel(title: "运行", isRunning: isRunning, onAccentFill: true, spinnerSize: .mini)
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.rPrimary)
+                .help("在 BoxJS 里运行编辑器中的脚本")
+                .disabled(isRunning || scriptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            VStack(spacing: 12) {
+                editorCard
+                consoleCard
+            }
+            .padding(16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear { chrome.clear() }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Text("脚本工坊")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(.primary)
-
-            Spacer(minLength: 16)
-
-            overflowMenu
-
-            newButton
-
-            runButton
-        }
-    }
-
-    private var overflowMenu: some View {
-        Menu {
-            Button {
-                showLoadURLPopover = true
-            } label: {
-                Label("从 URL 加载…", systemImage: "link")
-            }
-            Button {
-                PlatformBridge.copyToPasteboard(scriptBody)
-                toastManager.showToast(message: "已复制脚本")
-            } label: {
-                Label("复制脚本", systemImage: "doc.on.doc")
-            }
-            .disabled(scriptBody.isEmpty)
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(.thinMaterial)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                )
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .popover(isPresented: $showLoadURLPopover, arrowEdge: .bottom) {
-            loadURLPopover
-        }
-    }
-
-    private var newButton: some View {
-        Button {
-            showClearScriptConfirm = true
-        } label: {
-            Image(systemName: "doc.badge.plus")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(.thinMaterial)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .help("新建脚本")
         .confirmationDialog(
             "清空当前脚本？",
             isPresented: $showClearScriptConfirm,
@@ -116,31 +83,6 @@ struct MacScriptEditorView: View {
         } message: {
             Text("当前编辑器中的内容将被清空，无法恢复。")
         }
-    }
-
-    private var runButton: some View {
-        Button(action: runScript) {
-            Group {
-                if isRunning {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                } else {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(width: 28, height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.green)
-            )
-            .shadow(color: Color.green.opacity(0.25), radius: 8, x: 0, y: 2)
-        }
-        .buttonStyle(.plain)
-        .disabled(scriptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRunning || isLoadingURL)
-        .help(isRunning ? "运行中…" : "运行脚本")
     }
 
     private var loadURLPopover: some View {
@@ -165,7 +107,7 @@ struct MacScriptEditorView: View {
                         Text("加载")
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.rPrimary)
                 .disabled(!canLoadScriptURL)
             }
         }
@@ -185,14 +127,14 @@ struct MacScriptEditorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(RColor.panel)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(RColor.line, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -220,14 +162,14 @@ struct MacScriptEditorView: View {
             consoleBody
         }
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(RColor.panel)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(RColor.line, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .frame(height: 190)
     }
 
@@ -473,7 +415,7 @@ private struct EditorTab: View {
                         topTrailingRadius: 10,
                         style: .continuous
                     )
-                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                    .strokeBorder(RColor.line, lineWidth: 1)
                 }
             }
         )

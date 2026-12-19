@@ -2,442 +2,285 @@
 //  MacBackupDetailView.swift
 //  RelayMac
 //
+//  One backup beside the list (方向 D): its name (renamed in place, ⌘S), the
+//  facts, then the payload as read-only JSON with the system find bar.
+//  Restoring asks first and offers to back up the current data.
+//
 
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct MacBackupDetailView: View {
     let bakId: String
+    var close: (() -> Void)? = nil
 
     @EnvironmentObject var boxModel: BoxJsViewModel
     @EnvironmentObject var toastManager: ToastManager
-    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var contents = BackupContentStore.shared
 
-    @State private var nameDraft: String = ""
-    @State private var showRevertConfirm: Bool = false
-    @State private var showDeleteConfirm: Bool = false
-    @State private var remoteBakData: JSONValue?
-    @State private var isLoadingBak: Bool = false
+    @State private var nameDraft = ""
+    @State private var restoreTarget: GlobalBackup?
+    @State private var showDeleteConfirm = false
+
+    @State private var payload: JSONValue?
+    @State private var isLoading = false
     @State private var loadError: String?
+    /// Pretty JSON, encoded off the main thread so multi-MB backups don't stall layout.
+    @State private var json: String?
+    @State private var summary: String?
 
-    /// Pretty-printed JSON cached off the main thread so large backups don't block rendering.
-    @State private var cachedJSON: String?
-    @State private var cachedByteCount: Int = 0
-    @State private var isEncodingPreview: Bool = false
-    @State private var encodeTaskID: UUID = UUID()
-
-    private static let previewCharLimit: Int = 200_000
+    private static let previewCharLimit = 400_000
 
     private var bak: GlobalBackup? {
-        boxModel.boxData.globalbaks?.first(where: { $0.id == bakId })
-    }
-
-    /// Remote-fetched data (preferred) falling back to whatever was embedded in the list payload.
-    private var resolvedBak: JSONValue? {
-        remoteBakData ?? bak?.bak
+        boxModel.boxData.globalbaks?.first { $0.id == bakId }
     }
 
     var body: some View {
-        Group {
-            if let bak {
-                content(for: bak)
-            } else {
-                ContentUnavailableView(
-                    "备份不存在",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text("id: \(bakId)")
-                )
-            }
+        if let bak {
+            content(for: bak)
+                .focusedSceneValue(\.editorCommands, EditorCommandContext(
+                    hasChanges: canSaveName(for: bak),
+                    save: { saveName(for: bak) },
+                    revert: { nameDraft = bak.name },
+                    nextTab: {},
+                    previousTab: {}
+                ))
+                .backupRestoreDialog($restoreTarget, boxModel: boxModel, toast: toastManager)
+                .confirmationDialog("删除备份「\(bak.name)」？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                    Button("删除", role: .destructive) { delete(bak) }
+                } message: {
+                    Text("备份会从 BoxJS 中删除，无法撤销。")
+                }
+                .task(id: bak.id) {
+                    nameDraft = bak.name
+                    await load(bak)
+                }
+                .onChange(of: bak.name) { _, name in nameDraft = name }
+        } else {
+            REmptyState(systemImage: "archivebox", title: "这个备份已被删除")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
     // MARK: - Content
 
     private func content(for bak: GlobalBackup) -> some View {
-        WorkbenchPageScroll {
-            inlineActionBar(for: bak)
-            hero(for: bak)
-            nameSection(for: bak)
-            metaSection(for: bak)
-            contentSection(for: bak)
-            dangerSection(for: bak)
+        VStack(alignment: .leading, spacing: 0) {
+            header(for: bak)
+            facts(for: bak)
+                .padding(.top, 16)
+            payloadCard(for: bak)
+                .padding(.top, 16)
         }
-        .toolbar(.hidden)
-        .confirmationDialog(
-            "确认恢复？",
-            isPresented: $showRevertConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("恢复", role: .destructive) { revert(bak) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("恢复将用此备份覆盖当前 BoxJS 数据。该操作不可撤销。")
-        }
-        .confirmationDialog(
-            "确认删除此备份？",
-            isPresented: $showDeleteConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("删除", role: .destructive) { delete(bak) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("此操作不可恢复。")
-        }
-        .onAppear {
-            nameDraft = bak.name
-            loadBakData(for: bak)
-        }
+        .padding(.top, 18)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func hero(for bak: GlobalBackup) -> some View {
-        WorkbenchSectionBlock(title: "备份") {
-            VStack(spacing: 10) {
-                Image(systemName: "externaldrive.badge.icloud")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.tint)
-                Text(bak.name).font(.title2).bold()
-                if let t = bak.createTime {
-                    Text(formatTime(t))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-        }
-    }
-
-    private func nameSection(for bak: GlobalBackup) -> some View {
-        WorkbenchSectionBlock(title: "名称") {
-            TextField("备份名称", text: $nameDraft, onCommit: {
-                saveName(for: bak)
-            })
-            .textFieldStyle(.roundedBorder)
-            Button("保存名称") { saveName(for: bak) }
-                .disabled(nameDraft == bak.name || nameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-    }
-
-    @ViewBuilder
-    private func metaSection(for bak: GlobalBackup) -> some View {
-        WorkbenchSectionBlock(title: "信息") {
-            LabeledContent("备份索引") {
-                Text(bak.id)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
+    private func header(for bak: GlobalBackup) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                TextField("名称", text: $nameDraft)
+                    .focusEffectDisabled()
+                    .textFieldStyle(.plain)
+                    .font(RFont.title)
+                    .foregroundStyle(RColor.text)
+                    .onSubmit { saveName(for: bak) }
+                    .help("改名后按 ↩ 或 ⌘S 保存")
+                Text(subtitle(for: bak))
+                    .font(RFont.caption)
+                    .foregroundStyle(RColor.text2)
                     .lineLimit(1)
-                    .truncationMode(.middle)
             }
-            if let tags = bak.tags?.filter({ !$0.isEmpty }), !tags.isEmpty {
-                LabeledContent("标签") {
-                    HStack(spacing: 6) {
-                        ForEach(tags, id: \.self) { tag in
-                            Text(tag)
-                                .font(.caption)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.accentColor.opacity(0.12))
-                                .foregroundStyle(Color.accentColor)
-                                .clipShape(Capsule())
-                        }
+            Spacer(minLength: 8)
+            HStack(spacing: 2) {
+                Button {
+                    restoreTarget = bak
+                } label: {
+                    Label("恢复…", systemImage: "arrow.counterclockwise")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.rPrimary)
+                .help("用这个备份覆盖当前数据")
+                .disabled(contents.missing.contains(bak.id))
+                .padding(.trailing, 4)
+
+                Menu {
+                    Button("拷贝 JSON", action: copyJSON)
+                        .disabled(json == nil)
+                    Button("导出…") {
+                        Task { await BackupActions.export(bak, content: payload, toast: toastManager) }
                     }
+                    .disabled(payload == nil)
+                    Divider()
+                    Button("删除…", role: .destructive) { showDeleteConfirm = true }
+                } label: {
+                    Label("更多操作", systemImage: "ellipsis")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.rIcon)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("拷贝、导出或删除")
+
+                if let close {
+                    Button(action: close) {
+                        Label("关闭", systemImage: "xmark")
+                    }
+                    .buttonStyle(.rIcon)
+                    .help("关闭 (esc)")
                 }
             }
         }
+    }
+
+    private func facts(for bak: GlobalBackup) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 12) {
+            GridRow {
+                fact("创建时间", BackupFormat.fullDateText(BackupFormat.date(of: bak)))
+                fact("环境", BackupFormat.environment(of: bak) ?? "—")
+                fact("BoxJS 版本", BackupFormat.version(of: bak) ?? "—")
+            }
+            GridRow {
+                fact("大小", sizeText)
+                fact("内容", summary ?? (isLoading ? "正在读取…" : "—"))
+                fact("ID", bak.id, monospaced: true)
+            }
+        }
+    }
+
+    private func fact(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(RFont.caption)
+                .foregroundStyle(RColor.text2)
+            Text(value)
+                .font(monospaced ? RFont.mono : RFont.small)
+                .foregroundStyle(RColor.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .help(value)
+    }
+
+    private func payloadCard(for bak: GlobalBackup) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("备份内容")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(RColor.text)
+                Spacer()
+                Text("⌘F 查找")
+                    .font(RFont.caption)
+                    .foregroundStyle(RColor.text2)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 38)
+            .overlay(alignment: .bottom) { RColor.line2.frame(height: 1) }
+            payloadView(for: bak)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(RColor.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(RColor.line2, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder
-    private func contentSection(for bak: GlobalBackup) -> some View {
-        WorkbenchSectionBlock(
-            title: "内容预览",
-            subtitle: cachedByteCount > 0 ? byteDescription(cachedByteCount) : nil,
-        ) {
-            Group {
-                if isLoadingBak {
-                    placeholderRow("加载中…", withSpinner: true)
-                } else if let loadError {
-                    VStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                        Text(loadError).font(.caption).foregroundStyle(.secondary)
-                        Button("重试") { loadBakData(for: bak, force: true) }
-                            .buttonStyle(.borderless)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 120)
-                } else if resolvedBak == nil {
-                    Text("（空）").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 120)
-                } else if isEncodingPreview && cachedJSON == nil {
-                    placeholderRow("正在生成预览…", withSpinner: true)
-                } else if let cachedJSON {
-                    previewBody(for: cachedJSON)
-                } else {
-                    placeholderRow("无法生成预览", withSpinner: false)
-                }
+    private func payloadView(for bak: GlobalBackup) -> some View {
+        if let loadError {
+            REmptyState(systemImage: "exclamationmark.triangle", title: "没能读取备份内容", message: loadError) {
+                Button("重试") { Task { await load(bak) } }
+                    .buttonStyle(.rSecondary)
             }
-        } accessory: {
-            if isLoadingBak || isEncodingPreview {
-                ProgressView().controlSize(.small)
-            }
+        } else if let json {
+            BackupJSONTextView(text: json.count > Self.previewCharLimit
+                ? String(json.prefix(Self.previewCharLimit)) + "\n…\n（内容较长，只显示前 \(Self.previewCharLimit / 1000)K 个字符；拷贝或导出可以拿到全部）"
+                : json)
+        } else if isLoading || payload != nil {
+            ProgressView()
+                .controlSize(.small)
+        } else {
+            REmptyState(systemImage: "archivebox", title: "BoxJS 里没有这个备份的内容")
         }
-    }
-
-    @ViewBuilder
-    private func previewBody(for json: String) -> some View {
-        let truncated = json.count > Self.previewCharLimit
-        let displayed = truncated ? String(json.prefix(Self.previewCharLimit)) + "\n…\n(已截断，点击“复制 JSON”或“导出…”查看完整内容)" : json
-        VStack(alignment: .leading, spacing: 6) {
-            if truncated {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.circle")
-                    Text("内容较大，预览仅显示前 \(Self.previewCharLimit / 1000)K 字符")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            MacPlainTextView(text: displayed)
-                .frame(minHeight: 240, maxHeight: 420)
-        }
-    }
-
-    private func placeholderRow(_ text: String, withSpinner: Bool) -> some View {
-        HStack(spacing: 8) {
-            if withSpinner {
-                ProgressView().controlSize(.small)
-            }
-            Text(text).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, minHeight: 120)
-    }
-
-    private func byteDescription(_ bytes: Int) -> String {
-        if bytes > 1024 * 1024 {
-            return String(format: "%.1f MB", Double(bytes) / 1_048_576.0)
-        } else if bytes > 1024 {
-            return String(format: "%.1f KB", Double(bytes) / 1024.0)
-        }
-        return "\(bytes) B"
-    }
-
-    private func dangerSection(for bak: GlobalBackup) -> some View {
-        WorkbenchSectionBlock(title: "危险操作") {
-            Button(role: .destructive) {
-                showDeleteConfirm = true
-            } label: {
-                Label("删除此备份", systemImage: "trash")
-            }
-            Text("删除后此备份将无法找回。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func inlineActionBar(for bak: GlobalBackup) -> some View {
-        HStack(spacing: 8) {
-            InlineBackButton { dismiss() }
-            Spacer(minLength: 0)
-            inlineIconButton(
-                systemName: "arrow.counterclockwise",
-                tooltip: "恢复",
-                disabled: resolvedBak == nil
-            ) {
-                showRevertConfirm = true
-            }
-            inlineIconButton(
-                systemName: "doc.on.doc",
-                tooltip: "复制 JSON",
-                disabled: resolvedBak == nil,
-                action: copyJSON
-            )
-            inlineIconButton(
-                systemName: "square.and.arrow.up",
-                tooltip: "导出…",
-                disabled: resolvedBak == nil
-            ) {
-                exportJSON(for: bak)
-            }
-        }
-    }
-
-    private func inlineIconButton(
-        systemName: String,
-        tooltip: String,
-        disabled: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(.thinMaterial)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(tooltip)
     }
 
     // MARK: - Actions
 
-    private func saveName(for bak: GlobalBackup) {
-        let trimmed = nameDraft.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed != bak.name else { return }
-        Task { @MainActor in
-            await boxModel.updateGlobalBak(id: bak.id, name: trimmed)
-            toastManager.showToast(message: "名称已保存")
-        }
+    private func canSaveName(for bak: GlobalBackup) -> Bool {
+        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != bak.name
     }
 
-    private func revert(_ bak: GlobalBackup) {
-        toastManager.showLoading(message: "恢复中…")
-        let beforeTime = bak.createTime
+    private func saveName(for bak: GlobalBackup) {
+        guard canSaveName(for: bak) else { return }
+        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { @MainActor in
-            await boxModel.revertGlobalBak(id: bak.id)
-            toastManager.hideLoading()
-            let stillExists = boxModel.boxData.globalbaks?.contains(where: { $0.id == bak.id }) ?? false
-            if stillExists && bak.createTime == beforeTime {
-                return
-            }
-            dismiss()
+            await boxModel.updateGlobalBak(id: bak.id, name: trimmed)
+            if self.bak?.name == trimmed { toastManager.showToast(message: "已重命名") }
         }
     }
 
     private func delete(_ bak: GlobalBackup) {
         Task { @MainActor in
             await boxModel.delGlobalBak(id: bak.id)
-            let stillExists = boxModel.boxData.globalbaks?.contains(where: { $0.id == bak.id }) ?? false
-            if !stillExists {
+            if self.bak == nil {
                 toastManager.showToast(message: "已删除")
-                dismiss()
+                close?()
             }
         }
     }
 
     private func copyJSON() {
-        guard let string = cachedJSON ?? resolvedBak.flatMap(encode) else {
-            toastManager.showToast(message: "编码失败")
-            return
-        }
-        PlatformBridge.copyToPasteboard(string)
-        toastManager.showToast(message: "已复制 JSON")
+        guard let json else { return }
+        PlatformBridge.copyToPasteboard(json)
+        toastManager.showToast(message: "已拷贝 JSON")
     }
 
-    private func exportJSON(for bak: GlobalBackup) {
-        guard let string = cachedJSON ?? resolvedBak.flatMap(encode),
-              let data = string.data(using: .utf8) else {
-            toastManager.showToast(message: "编码失败")
-            return
-        }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "\(bak.name)_\(bak.id).json"
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try data.write(to: url, options: .atomic)
-            toastManager.showToast(message: "已导出")
-        } catch {
-            toastManager.showToast(message: "导出失败：\(error.localizedDescription)")
-        }
-    }
-
-    // MARK: - Remote data
-
-    private func loadBakData(for bak: GlobalBackup, force: Bool = false) {
-        if !force, remoteBakData != nil {
-            encodePreview()
-            return
-        }
-        if !force, bak.bak != nil {
-            encodePreview()
-            return
-        }
-        isLoadingBak = true
+    private func load(_ bak: GlobalBackup) async {
+        isLoading = true
         loadError = nil
-        Task {
-            do {
-                let data: JSONValue = try await NetworkProvider.request(.loadGlobalBak(id: bak.id))
-                await MainActor.run {
-                    remoteBakData = data
-                    isLoadingBak = false
-                    encodePreview()
-                }
-            } catch {
-                await MainActor.run {
-                    isLoadingBak = false
-                    loadError = "加载备份内容失败：\(error.localizedDescription)"
-                }
-                appLog(.error, category: .viewModel, "Failed to load backup data: \(error)")
+        defer { isLoading = false }
+        do {
+            let value = try await contents.content(of: bak.id)
+            payload = value
+            guard let value else {
+                json = nil
+                summary = nil
+                return
             }
+            let (text, info) = await Task.detached(priority: .userInitiated) {
+                (value.prettyJSONText, BackupFormat.summary(of: value))
+            }.value
+            json = text.isEmpty ? nil : text
+            summary = info
+        } catch {
+            loadError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            appLog(.error, category: .viewModel, "Failed to load backup data: \(error)")
         }
     }
 
-    /// Encode the resolved bak to pretty JSON on a background thread so large
-    /// payloads (multi-MB) don't freeze the UI on layout.
-    private func encodePreview() {
-        guard let payload = resolvedBak else { return }
-        cachedJSON = nil
-        cachedByteCount = 0
-        isEncodingPreview = true
-        let taskID = UUID()
-        encodeTaskID = taskID
-        Task.detached(priority: .userInitiated) {
-            let text = payload.prettyJSONText
-            let string: String? = text.isEmpty ? nil : text
-            let bytes = string?.utf8.count ?? 0
-            await MainActor.run {
-                guard taskID == encodeTaskID else { return }
-                cachedJSON = string
-                cachedByteCount = bytes
-                isEncodingPreview = false
-            }
-        }
+    // MARK: - Text
+
+    private func subtitle(for bak: GlobalBackup) -> String {
+        [BackupFormat.dateText(BackupFormat.date(of: bak)), BackupFormat.environment(of: bak), contents.sizes[bak.id].map { BackupFormat.sizeText($0) }]
+            .compactMap { $0 }
+            .joined(separator: " · ")
     }
 
-    // MARK: - Helpers
-
-    private func encode(_ value: JSONValue) -> String? {
-        let text = value.prettyJSONText
-        return text.isEmpty ? nil : text
-    }
-
-    private static let isoFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private static let isoFallback = ISO8601DateFormatter()
-    private static let displayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return f
-    }()
-
-    private func formatTime(_ iso: String) -> String {
-        if let date = Self.isoFractional.date(from: iso) {
-            return Self.displayFormatter.string(from: date)
-        }
-        if let date = Self.isoFallback.date(from: iso) {
-            return Self.displayFormatter.string(from: date)
-        }
-        return iso
+    private var sizeText: String {
+        if contents.missing.contains(bakId) { return "空" }
+        if let bytes = contents.sizes[bakId] { return BackupFormat.sizeText(bytes) }
+        return isLoading ? "正在读取…" : "—"
     }
 }
 
 // MARK: - NSTextView bridge
 
-/// Read-only monospaced text viewer backed by NSTextView. Uses AppKit's
-/// lazy layout so multi-megabyte JSON scrolls smoothly where a SwiftUI
-/// `Text` would hang on layout.
-private struct MacPlainTextView: NSViewRepresentable {
+/// Read-only monospaced JSON over the page's grouped fill, with the find bar.
+/// NSTextView lays out lazily, so multi-megabyte backups scroll smoothly.
+private struct BackupJSONTextView: NSViewRepresentable {
     let text: String
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -446,32 +289,27 @@ private struct MacPlainTextView: NSViewRepresentable {
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
-        scroll.drawsBackground = true
-        scroll.backgroundColor = .textBackgroundColor
+        scroll.drawsBackground = false
 
         if let textView = scroll.documentView as? NSTextView {
             textView.isEditable = false
             textView.isSelectable = true
             textView.isRichText = false
-            textView.drawsBackground = true
-            textView.backgroundColor = .textBackgroundColor
+            textView.drawsBackground = false
             textView.textColor = .labelColor
             textView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
             textView.usesFindBar = true
-            textView.isHorizontallyResizable = false
-            textView.textContainerInset = NSSize(width: 8, height: 8)
+            textView.isIncrementalSearchingEnabled = true
+            textView.textContainerInset = NSSize(width: 10, height: 10)
             textView.textContainer?.widthTracksTextView = true
-            textView.textContainer?.lineFragmentPadding = 2
             textView.string = text
         }
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let textView = scroll.documentView as? NSTextView else { return }
-        if textView.string != text {
-            textView.string = text
-            textView.scroll(.zero)
-        }
+        guard let textView = scroll.documentView as? NSTextView, textView.string != text else { return }
+        textView.string = text
+        textView.scroll(.zero)
     }
 }
